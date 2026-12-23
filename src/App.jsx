@@ -39,9 +39,10 @@ async function privateRequest(credentials, method, path, body) {
   return result.data
 }
 
-function ExtremeChart({ candles, instId, onRefresh }) {
+function ExtremeChart({ candles, instId, positions = [], onRefresh }) {
   const canvasRef = useRef(null)
-  const [hover, setHover] = useState(null)
+  const activePositions = positions.filter(p => p.instId === instId && Number(p.pos) !== 0)
+
   useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas) return
@@ -51,10 +52,10 @@ function ExtremeChart({ candles, instId, onRefresh }) {
       canvas.width = Math.max(1, rect.width * dpr)
       canvas.height = Math.max(1, rect.height * dpr)
       const ctx = canvas.getContext('2d')
-      ctx.scale(dpr, dpr)
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
       const w = rect.width, h = rect.height
       ctx.fillStyle = '#10151e'; ctx.fillRect(0, 0, w, h)
-      const pad = { left: 12, right: 66, top: 16, bottom: 24 }
+      const pad = { left: 12, right: 100, top: 18, bottom: 24 }
       const cw = w - pad.left - pad.right, ch = h - pad.top - pad.bottom
       ctx.strokeStyle = '#263142'; ctx.lineWidth = 1
       for (let i = 0; i <= 4; i++) {
@@ -67,10 +68,11 @@ function ExtremeChart({ candles, instId, onRefresh }) {
       }
       const visible = candles.slice(-Math.max(20, Math.floor(cw / 6)))
       const highs = visible.map(c => c.high), lows = visible.map(c => c.low)
-      let max = Math.max(...highs), min = Math.min(...lows)
+      const entryPrices = activePositions.map(p => Number(p.avgPx)).filter(v => v > 0)
+      let max = Math.max(...highs, ...entryPrices), min = Math.min(...lows, ...entryPrices)
       if (max === min) { max *= 1.001; min *= .999 }
       const extra = (max - min) * .08; max += extra; min -= extra
-      const yOf = (p) => pad.top + (max - p) / (max - min) * ch
+      const yOf = p => pad.top + (max - p) / (max - min) * ch
       const step = cw / visible.length, bodyW = Math.max(2, Math.min(9, step * .65))
       visible.forEach((c, i) => {
         const x = pad.left + i * step + step / 2
@@ -81,6 +83,39 @@ function ExtremeChart({ candles, instId, onRefresh }) {
         const top = yOf(Math.max(c.open, c.close)), bottom = yOf(Math.min(c.open, c.close))
         ctx.fillRect(x - bodyW / 2, top, bodyW, Math.max(1, bottom - top))
       })
+
+      // Draw current position entry and liquidation reference lines.
+      activePositions.forEach((p, index) => {
+        const entry = Number(p.avgPx)
+        const isShort = p.posSide === 'short' || (p.posSide !== 'long' && Number(p.pos) < 0)
+        const color = isShort ? '#ef5967' : '#16c784'
+        if (entry > 0 && entry >= min && entry <= max) {
+          const y = yOf(entry)
+          ctx.save()
+          ctx.strokeStyle = color; ctx.lineWidth = 1.5; ctx.setLineDash([7, 4])
+          ctx.beginPath(); ctx.moveTo(pad.left, y); ctx.lineTo(w - pad.right, y); ctx.stroke()
+          ctx.setLineDash([])
+          const label = (isShort ? '空单' : '多单') + ' 开仓 ' + fmtPrice(entry)
+          ctx.font = '11px sans-serif'
+          const labelWidth = Math.min(pad.right - 5, ctx.measureText(label).width + 10)
+          ctx.fillStyle = color; ctx.fillRect(w - labelWidth - 3, y - 9 + index * 0, labelWidth, 18)
+          ctx.fillStyle = '#081018'; ctx.textAlign = 'center'
+          ctx.fillText(label, w - labelWidth / 2 - 3, y + 4)
+          ctx.restore()
+        }
+        const liq = Number(p.liqPx)
+        if (liq > 0 && liq >= min && liq <= max) {
+          const y = yOf(liq)
+          ctx.save()
+          ctx.strokeStyle = '#d49b43'; ctx.lineWidth = 1; ctx.setLineDash([3, 4])
+          ctx.beginPath(); ctx.moveTo(pad.left, y); ctx.lineTo(w - pad.right, y); ctx.stroke()
+          ctx.setLineDash([])
+          ctx.fillStyle = '#d49b43'; ctx.font = '10px sans-serif'; ctx.textAlign = 'right'
+          ctx.fillText('强平 ' + fmtPrice(liq), w - pad.right - 4, y - 4)
+          ctx.restore()
+        }
+      })
+
       ctx.fillStyle = '#9aa6b2'; ctx.font = '11px monospace'; ctx.textAlign = 'right'
       for (let i = 0; i <= 4; i++) ctx.fillText(fmtPrice(max - (max - min) * i / 4), w - 6, pad.top + ch * i / 4 + 4)
       ctx.textAlign = 'left'
@@ -96,9 +131,9 @@ function ExtremeChart({ candles, instId, onRefresh }) {
     const observer = new ResizeObserver(draw)
     observer.observe(canvas)
     return () => observer.disconnect()
-  }, [candles])
+  }, [candles, activePositions])
+
   const last = candles[candles.length - 1]
-  const first = candles[0]
   return <section className="panel chart-panel">
     <div className="panel-head">
       <div><strong>{coinName(instId)}</strong><span className="muted"> / USDT 永续 · 1秒K线</span></div>
@@ -106,10 +141,14 @@ function ExtremeChart({ candles, instId, onRefresh }) {
       <button onClick={onRefresh}>刷新</button>
     </div>
     <div className="chart-meta"><span>开 {fmtPrice(last?.open)}</span><span>高 <i className="up">{fmtPrice(last?.high)}</i></span><span>低 <i className="down">{fmtPrice(last?.low)}</i></span><span>收 {fmtPrice(last?.close)}</span><span>{candles.length} 根</span></div>
+    {activePositions.length > 0 && <div className="chart-position-summary">{activePositions.map((p, i) => {
+      const short = p.posSide === 'short' || (p.posSide !== 'long' && Number(p.pos) < 0)
+      const pnl = Number(p.upl || 0)
+      return <span key={p.instId + p.posSide + i} className={short ? 'down' : 'up'}>{short ? '空单' : '多单'} · 数量 {p.pos} · 均价 {fmtPrice(p.avgPx)} · 浮盈 {pnl >= 0 ? '+' : ''}{pnl.toFixed(4)} USDT{Number(p.liqPx) > 0 ? ' · 强平 ' + fmtPrice(p.liqPx) : ''}</span>
+    })}</div>}
     <canvas ref={canvasRef} className="chart-canvas" />
   </section>
 }
-
 export default function App() {
   const [instId, setInstId] = useState('BTC-USDT-SWAP')
   const [instruments, setInstruments] = useState([])
@@ -324,7 +363,7 @@ export default function App() {
     <header className="topbar"><div className="brand">OKX<span> MINI</span></div><div className="top-status"><span className={wsStatus.includes('已连接') ? 'dot online' : 'dot'} />{wsStatus}<span className="account-status">{accountMsg}</span></div><button onClick={() => setShowSettings(true)}>API 设置</button></header>
     <div className="workspace">
       <div className="left-column">
-        <ExtremeChart candles={selectedCandles} instId={instId} onRefresh={() => loadPublic()} />
+        <ExtremeChart candles={selectedCandles} instId={instId} positions={positions} onRefresh={() => loadPublic()} />
         <section className="panel trade-panel">
           <div className="panel-head"><strong>交易下单</strong><span className="muted">当前合约: {instId}</span><span className="balance">可用 USDT: {balance ?? '-'}</span></div>
           <div className="order-controls">
