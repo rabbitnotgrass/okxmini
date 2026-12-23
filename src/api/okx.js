@@ -68,37 +68,10 @@ export async function getSwapInstruments() {
 
   // 按 Tampermonkey 脚本的 positionTiers 接口查询 isolated 模式最高杠杆。
   // 串行控制请求间隔，避免批量请求触发公开接口频率限制。
-  let tierRequestQueue = Promise.resolve()
-  let lastTierRequestAt = 0
-  const getMaxLeverage = (instrument) => {
-    const task = tierRequestQueue.then(async () => {
-      const wait = Math.max(0, 200 - (Date.now() - lastTierRequestAt))
-      if (wait) await new Promise(resolve => setTimeout(resolve, wait))
-      lastTierRequestAt = Date.now()
 
-      const instFamily = instrument.instFamily || instrument.instId.replace(/-SWAP$/, '')
-      const query = new URLSearchParams({
-        instFamily,
-        instId: instrument.instId,
-        instType: 'SWAP',
-        tdMode: 'isolated',
-      })
-      const tiers = await request(`/api/v5/public/position-tiers?${query.toString()}`)
-      const maxLeverages = tiers
-        .map(tier => Number(tier.maxLever))
-        .filter(value => Number.isFinite(value) && value > 0)
-
-      if (!maxLeverages.length) {
-        throw new Error(`未获取到 ${instrument.instId} 的最高杠杆档位`)
-      }
-      return Math.max(...maxLeverages)
-    })
-    tierRequestQueue = task.catch(() => {})
-    return task
-  }
 
   return Promise.all(activeInstruments.map(async instrument => {
-    const lever = await getMaxLeverage(instrument)
+    const lever = instrument.lever;
     const price = lastMap.get(instrument.instId) || 0
     const minSzVal = (
       Number(instrument.minSz) *
