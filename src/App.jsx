@@ -157,7 +157,7 @@ export default function App() {
         if (index >= 0) candles[index] = candle
       }
     }
-    coinMapRef.current = { ...prev, [id]: { ...coin, candles: candles.slice(-MAX_CANDLES) } }
+    coinMapRef.current[id] = { ...coin, candles: candles.slice(-MAX_CANDLES) }
   }, [])
 
   const loadPublic = useCallback(async () => {
@@ -238,7 +238,7 @@ export default function App() {
       ready++
       ;(direction === 'up' ? up : down).push(item)
     }
-    const metric = x => sort === 'lever' ? Math.abs(x.leverRate ?? -Infinity) : Math.abs(x.rate)
+    const metric = x => sort === 'lever' ? (x.leverRate == null ? -Infinity : Math.abs(x.leverRate)) : Math.abs(x.rate)
     up.sort((a, b) => metric(b) - metric(a))
     down.sort((a, b) => metric(b) - metric(a))
     return { up, down, ready }
