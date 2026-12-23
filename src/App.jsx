@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
-import { getSwapInstruments, getPositions, getBalance, getPendingAlgoOrders, setLeverage, placeOrder as submitOkxOrder, closePosition as closeOkxPosition } from './api/okx'
+import { getSwapInstruments, getPositions, getBalance, getPendingAlgoOrders, getMarketTicker, getMaxLeverage, placeOrder as submitOkxOrder, cancelOrder as cancelOkxOrder, closePosition as closeOkxPosition } from './api/okx'
 
 const PUBLIC_WS = 'wss://ws.okx.com:8443/ws/v5/business'
 const PRIVATE_WS = 'wss://ws.okx.com:8443/ws/v5/private'
@@ -156,11 +156,7 @@ export default function App() {
   const [positions, setPositions] = useState([])
   const [algoOrders, setAlgoOrders] = useState([])
   const [accountMsg, setAccountMsg] = useState('未连接交易账户')
-  const [tradeSide, setTradeSide] = useState('buy')
-  const [orderType, setOrderType] = useState('market')
-  const [orderSize, setOrderSize] = useState('0.01')
-  const [limitPrice, setLimitPrice] = useState('')
-  const [leverage, setLeverage] = useState('10')
+  const [orderSize, setOrderSize] = useState('')
   const [busy, setBusy] = useState(false)
   const [tradeMsg, setTradeMsg] = useState('')
   const [balance, setBalance] = useState(null)
@@ -320,18 +316,103 @@ export default function App() {
     setShowSettings(false)
     refreshAccount()
   }
-  const placeOrder = async () => {
-    setBusy(true); setTradeMsg('')
+  const placeOrder = async (side) => {
+    if (busy) return
+
+    setBusy(true)
+    setTradeMsg('')
+
     try {
-      await setLeverage(credentials, { instId, lever: leverage, mgnMode: 'cross' })
-      if (orderType === 'limit' && !(Number(limitPrice) > 0)) throw new Error('限价单请输入有效委托价格')
-      const order = { instId, tdMode: 'cross', side: tradeSide, ordType: orderType, sz: orderSize }
-      if (orderType === 'limit') order.px = limitPrice
+      const instrument = instruments.find(item => item.instId === instId)
+      if (!instrument) throw new Error('未找到当前合约信息')
+
+      // 未填写数量时使用合约最小下单量。
+      const sz = orderSize.trim() || String(instrument.minSz)
+      if (!(Number(sz) > 0)) throw new Error('下单数量必须大于 0')
+
+      // 获取买一、卖一及最新成交价。
+      const { askPx, bidPx, last } = await getMarketTicker(instId)
+      const px = side === 'buy' ? bidPx : askPx
+      if (!(Number(px) > 0) || !(Number(last) > 0)) {
+        throw new Error('获取买一/卖一价格失败')
+      }
+
+      // 按脚本逻辑获取逐仓最高杠杆，并计算止盈止损距离。
+      const lever = await getMaxLeverage(instrument)
+      const close20 = Number(last) * 0.2 / lever
+      const close30 = Number(last) * 0.3 / lever
+
+      const dp = Number.isInteger(Number(instrument.dp))
+        ? Number(instrument.dp)
+        : Math.max(0, (String(instrument.tickSz || '').split('.')[1] || '').length)
+
+      // 保留脚本中的 TP/SL 价格计算方式。
+      const tpPx = side === 'buy'
+        ? (Number(bidPx) + close30).toFixed(dp)
+        : (Number(bidPx) - close30).toFixed(dp)
+      const slPx = side === 'buy'
+        ? (Number(askPx) - close20).toFixed(dp)
+        : (Number(askPx) + close20).toFixed(dp)
+
+      if (!(Number(tpPx) > 0) || !(Number(slPx) > 0)) {
+        throw new Error('计算出的止盈或止损价格无效')
+      }
+
+      // 使用唯一 clOrdId，避免脚本固定 ID 导致重复下单冲突。
+      const clOrdId = `${instId.replaceAll('-', '')}${Date.now().toString().slice(-8)}`
+      const order = {
+        instId,
+        side,
+        px: String(px),
+        sz,
+        ordType: 'limit',
+        tdMode: 'isolated',
+        clOrdId,
+        attachAlgoOrds: [{
+          tpTriggerPx: tpPx,
+          tpOrdPx: tpPx,
+          tpTriggerPxType: 'last',
+          slTriggerPx: slPx,
+          slOrdPx: '-1',
+          slTriggerPxType: 'last',
+        }],
+      }
+
       const data = await submitOkxOrder(credentials, order)
-      setTradeMsg('下单成功，订单号: ' + data?.[0]?.ordId)
+      const result = data?.[0]
+      if (!result) throw new Error('OKX 未返回订单结果')
+      if (result.sCode && result.sCode !== '0') {
+        throw new Error(result.sMsg || 'OKX 下单失败')
+      }
+
+      const ordId = result.ordId || '-'
+      setTradeMsg(
+        `${side === 'buy' ? '买一价买入' : '卖一价卖出'}已提交：${instId}，价格 ${px}，数量 ${sz}，止盈 ${tpPx}，止损 ${slPx}，订单号 ${ordId}；2 秒后尝试撤销未成交委托`
+      )
       refreshAccount()
-    } catch (e) { setTradeMsg('下单失败: ' + e.message) }
-    finally { setBusy(false) }
+
+      // 2 秒后尝试撤销仍未成交的限价委托。
+      window.setTimeout(async () => {
+        try {
+          const cancelResult = await cancelOkxOrder(credentials, { instId, clOrdId })
+          const cancel = cancelResult?.[0]
+          if (cancel?.sCode === '0') {
+            setTradeMsg(current =>
+              current.includes(`订单号 ${ordId}`)
+                ? current + '（未成交委托已撤销）'
+                : current
+            )
+          }
+        } catch (error) {
+          // 已成交或已撤销的订单可能无法再次撤销。
+          console.warn('延迟撤单失败:', error)
+        }
+      }, 2000)
+    } catch (e) {
+      setTradeMsg('下单失败: ' + (e.message || e))
+    } finally {
+      setBusy(false)
+    }
   }
   const closePosition = async (position) => {
     if (!window.confirm(`确定市价平仓 ${position.instId}？`)) return
@@ -355,14 +436,11 @@ export default function App() {
         <section className="panel trade-panel">
           <div className="panel-head"><strong>交易下单</strong><span className="muted">当前合约: {instId}</span><span className="balance">可用 USDT: {balance ?? '-'}</span></div>
           <div className="order-controls">
-            <div className="side-switch"><button className={tradeSide === 'buy' ? 'selected-buy' : ''} onClick={() => setTradeSide('buy')}>买入 / 做多</button><button className={tradeSide === 'sell' ? 'selected-sell' : ''} onClick={() => setTradeSide('sell')}>卖出 / 做空</button></div>
-            <label>类型<select value={orderType} onChange={e => setOrderType(e.target.value)}><option value="market">市价</option><option value="limit">限价</option></select></label>
-            <label>数量<input value={orderSize} onChange={e => setOrderSize(e.target.value)} /></label>
-            {orderType === 'limit' && <label>委托价格<input value={limitPrice} onChange={e => setLimitPrice(e.target.value)} placeholder="价格" /></label>}
-            <label>杠杆<select value={leverage} onChange={e => setLeverage(e.target.value)}>{[1,2,3,5,10,20,25,50,75,100].map(x => <option key={x}>{x}</option>)}</select></label>
-            <button className="submit-order" disabled={busy} onClick={placeOrder}>{busy ? '处理中...' : '提交订单'}</button>
+            <label>数量（张）<input value={orderSize} onChange={e => setOrderSize(e.target.value)} placeholder={instruments.find(item => item.instId === instId)?.minSz || '默认最小下单量'} /></label>
+            <button className="submit-order selected-buy" disabled={busy} onClick={() => placeOrder('buy')}>{busy ? '处理中...' : '买一价买入'}</button>
+            <button className="submit-order selected-sell" disabled={busy} onClick={() => placeOrder('sell')}>{busy ? '处理中...' : '卖一价卖出'}</button>
           </div>
-          <div className="muted small">下单使用全仓模式；数量单位为合约张数，请先确认合约面值和最小下单量。</div>
+          <div className="muted small">逐仓限价委托：买入按买一价、卖出按卖一价；默认数量为合约 minSz，自动附带止盈止损，2 秒后尝试撤销未成交委托。</div>
           {tradeMsg && <div className="trade-message">{tradeMsg}</div>}
         </section>
         <section className="panel positions-panel">
