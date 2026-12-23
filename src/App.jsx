@@ -39,9 +39,18 @@ async function privateRequest(credentials, method, path, body) {
   return result.data
 }
 
-function ExtremeChart({ candles, instId, positions = [], onRefresh }) {
+function ExtremeChart({ candles, instId, positions = [], algoOrders = [], onRefresh }) {
   const canvasRef = useRef(null)
   const activePositions = positions.filter(p => p.instId === instId && Number(p.pos) !== 0)
+  const activeAlgoOrders = algoOrders.filter(o => o.instId === instId && ['live', 'effective', 'partially_effective'].includes(o.state || 'live'))
+  const referenceLines = activePositions.flatMap(p => [
+    { price: Number(p.avgPx), label: (p.posSide === 'short' || (p.posSide !== 'long' && Number(p.pos) < 0) ? '空单开仓 ' : '多单开仓 ') + fmtPrice(p.avgPx), color: p.posSide === 'short' || (p.posSide !== 'long' && Number(p.pos) < 0) ? '#ef5967' : '#16c784', dash: [7, 4], width: 1.5 },
+    { price: Number(p.liqPx), label: '强平 ' + fmtPrice(p.liqPx), color: '#d49b43', dash: [3, 4], width: 1 },
+  ]).concat(activeAlgoOrders.flatMap(o => [
+    { price: Number(o.tpTriggerPx), label: '止盈触发 ' + fmtPrice(o.tpTriggerPx), color: '#35c99a', dash: [5, 3], width: 1.3 },
+    { price: Number(o.slTriggerPx), label: '止损触发 ' + fmtPrice(o.slTriggerPx), color: '#ff6573', dash: [5, 3], width: 1.3 },
+    { price: Number(o.triggerPx), label: (o.side === 'buy' ? '买入触发 ' : '卖出触发 ') + fmtPrice(o.triggerPx), color: '#b48cf0', dash: [2, 3], width: 1 },
+  ])).filter(x => x.price > 0 && Number.isFinite(x.price))
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -68,8 +77,8 @@ function ExtremeChart({ candles, instId, positions = [], onRefresh }) {
       }
       const visible = candles.slice(-Math.max(20, Math.floor(cw / 6)))
       const highs = visible.map(c => c.high), lows = visible.map(c => c.low)
-      const entryPrices = activePositions.map(p => Number(p.avgPx)).filter(v => v > 0)
-      let max = Math.max(...highs, ...entryPrices), min = Math.min(...lows, ...entryPrices)
+      const referencePrices = referenceLines.map(x => x.price)
+      let max = Math.max(...highs, ...referencePrices), min = Math.min(...lows, ...referencePrices)
       if (max === min) { max *= 1.001; min *= .999 }
       const extra = (max - min) * .08; max += extra; min -= extra
       const yOf = p => pad.top + (max - p) / (max - min) * ch
@@ -84,36 +93,27 @@ function ExtremeChart({ candles, instId, positions = [], onRefresh }) {
         ctx.fillRect(x - bodyW / 2, top, bodyW, Math.max(1, bottom - top))
       })
 
-      // Draw current position entry and liquidation reference lines.
-      activePositions.forEach((p, index) => {
-        const entry = Number(p.avgPx)
-        const isShort = p.posSide === 'short' || (p.posSide !== 'long' && Number(p.pos) < 0)
-        const color = isShort ? '#ef5967' : '#16c784'
-        if (entry > 0 && entry >= min && entry <= max) {
-          const y = yOf(entry)
-          ctx.save()
-          ctx.strokeStyle = color; ctx.lineWidth = 1.5; ctx.setLineDash([7, 4])
-          ctx.beginPath(); ctx.moveTo(pad.left, y); ctx.lineTo(w - pad.right, y); ctx.stroke()
-          ctx.setLineDash([])
-          const label = (isShort ? '空单' : '多单') + ' 开仓 ' + fmtPrice(entry)
-          ctx.font = '11px sans-serif'
-          const labelWidth = Math.min(pad.right - 5, ctx.measureText(label).width + 10)
-          ctx.fillStyle = color; ctx.fillRect(w - labelWidth - 3, y - 9 + index * 0, labelWidth, 18)
-          ctx.fillStyle = '#081018'; ctx.textAlign = 'center'
-          ctx.fillText(label, w - labelWidth / 2 - 3, y + 4)
-          ctx.restore()
-        }
-        const liq = Number(p.liqPx)
-        if (liq > 0 && liq >= min && liq <= max) {
-          const y = yOf(liq)
-          ctx.save()
-          ctx.strokeStyle = '#d49b43'; ctx.lineWidth = 1; ctx.setLineDash([3, 4])
-          ctx.beginPath(); ctx.moveTo(pad.left, y); ctx.lineTo(w - pad.right, y); ctx.stroke()
-          ctx.setLineDash([])
-          ctx.fillStyle = '#d49b43'; ctx.font = '10px sans-serif'; ctx.textAlign = 'right'
-          ctx.fillText('强平 ' + fmtPrice(liq), w - pad.right - 4, y - 4)
-          ctx.restore()
-        }
+      // Draw position, liquidation and pending TP/SL trigger reference lines.
+      referenceLines.forEach(line => {
+        const y = yOf(line.price)
+        ctx.save()
+        ctx.strokeStyle = line.color
+        ctx.lineWidth = line.width
+        ctx.setLineDash(line.dash)
+        ctx.beginPath()
+        ctx.moveTo(pad.left, y)
+        ctx.lineTo(w - pad.right, y)
+        ctx.stroke()
+        ctx.setLineDash([])
+        ctx.font = '10px sans-serif'
+        const label = line.label
+        const labelWidth = Math.min(pad.right - 5, ctx.measureText(label).width + 10)
+        ctx.fillStyle = line.color
+        ctx.fillRect(w - labelWidth - 3, y - 9, labelWidth, 18)
+        ctx.fillStyle = '#081018'
+        ctx.textAlign = 'center'
+        ctx.fillText(label, w - labelWidth / 2 - 3, y + 4)
+        ctx.restore()
       })
 
       ctx.fillStyle = '#9aa6b2'; ctx.font = '11px monospace'; ctx.textAlign = 'right'
@@ -131,7 +131,7 @@ function ExtremeChart({ candles, instId, positions = [], onRefresh }) {
     const observer = new ResizeObserver(draw)
     observer.observe(canvas)
     return () => observer.disconnect()
-  }, [candles, activePositions])
+  }, [candles, activePositions, activeAlgoOrders, referenceLines])
 
   const last = candles[candles.length - 1]
   return <section className="panel chart-panel">
@@ -141,11 +141,18 @@ function ExtremeChart({ candles, instId, positions = [], onRefresh }) {
       <button onClick={onRefresh}>刷新</button>
     </div>
     <div className="chart-meta"><span>开 {fmtPrice(last?.open)}</span><span>高 <i className="up">{fmtPrice(last?.high)}</i></span><span>低 <i className="down">{fmtPrice(last?.low)}</i></span><span>收 {fmtPrice(last?.close)}</span><span>{candles.length} 根</span></div>
-    {activePositions.length > 0 && <div className="chart-position-summary">{activePositions.map((p, i) => {
+    {(activePositions.length > 0 || activeAlgoOrders.length > 0) && <div className="chart-position-summary">{activePositions.map((p, i) => {
       const short = p.posSide === 'short' || (p.posSide !== 'long' && Number(p.pos) < 0)
       const pnl = Number(p.upl || 0)
       return <span key={p.instId + p.posSide + i} className={short ? 'down' : 'up'}>{short ? '空单' : '多单'} · 数量 {p.pos} · 均价 {fmtPrice(p.avgPx)} · 浮盈 {pnl >= 0 ? '+' : ''}{pnl.toFixed(4)} USDT{Number(p.liqPx) > 0 ? ' · 强平 ' + fmtPrice(p.liqPx) : ''}</span>
-    })}</div>}
+    })}
+      {activeAlgoOrders.map((o, i) => <span key={o.algoId || o.ordId || i} className="algo-summary">
+        {o.ordType === 'oco' ? 'OCO' : '条件委托'} · {o.side === 'buy' ? '买入' : o.side === 'sell' ? '卖出' : ''}
+        {Number(o.tpTriggerPx) > 0 ? ' · 止盈 ' + fmtPrice(o.tpTriggerPx) : ''}
+        {Number(o.slTriggerPx) > 0 ? ' · 止损 ' + fmtPrice(o.slTriggerPx) : ''}
+        {Number(o.triggerPx) > 0 && !Number(o.tpTriggerPx) && !Number(o.slTriggerPx) ? ' · 触发 ' + fmtPrice(o.triggerPx) : ''}
+      </span>)}
+    </div>}
     <canvas ref={canvasRef} className="chart-canvas" />
   </section>
 }
@@ -166,6 +173,7 @@ export default function App() {
   })
   const [showSettings, setShowSettings] = useState(false)
   const [positions, setPositions] = useState([])
+  const [algoOrders, setAlgoOrders] = useState([])
   const [accountMsg, setAccountMsg] = useState('未连接交易账户')
   const [tradeSide, setTradeSide] = useState('buy')
   const [orderType, setOrderType] = useState('market')
@@ -310,11 +318,14 @@ export default function App() {
   const refreshAccount = useCallback(async () => {
     if (!credentials.apiKey) return
     try {
-      const [p, b] = await Promise.all([
+      const [p, b, conditional, oco] = await Promise.all([
         privateRequest(credentials, 'GET', '/api/v5/account/positions?instType=SWAP'),
         privateRequest(credentials, 'GET', '/api/v5/account/balance?ccy=USDT'),
+        privateRequest(credentials, 'GET', '/api/v5/trade/orders-algo-pending?ordType=conditional&instType=SWAP'),
+        privateRequest(credentials, 'GET', '/api/v5/trade/orders-algo-pending?ordType=oco&instType=SWAP'),
       ])
       setPositions(p.filter(x => Number(x.pos) !== 0))
+      setAlgoOrders([...(conditional || []), ...(oco || [])])
       setBalance(b?.[0]?.details?.find(x => x.ccy === 'USDT')?.availBal ?? '-')
       setAccountMsg('账户已连接')
     } catch (e) { setAccountMsg('账户错误: ' + e.message) }
@@ -363,7 +374,7 @@ export default function App() {
     <header className="topbar"><div className="brand">OKX<span> MINI</span></div><div className="top-status"><span className={wsStatus.includes('已连接') ? 'dot online' : 'dot'} />{wsStatus}<span className="account-status">{accountMsg}</span></div><button onClick={() => setShowSettings(true)}>API 设置</button></header>
     <div className="workspace">
       <div className="left-column">
-        <ExtremeChart candles={selectedCandles} instId={instId} positions={positions} onRefresh={() => loadPublic()} />
+        <ExtremeChart candles={selectedCandles} instId={instId} positions={positions} algoOrders={algoOrders} onRefresh={() => loadPublic()} />
         <section className="panel trade-panel">
           <div className="panel-head"><strong>交易下单</strong><span className="muted">当前合约: {instId}</span><span className="balance">可用 USDT: {balance ?? '-'}</span></div>
           <div className="order-controls">
@@ -410,6 +421,6 @@ export default function App() {
         <footer>更新: {updatedAt || '等待数据'} <span>OKX Public WebSocket</span></footer>
       </section>
     </div>
-    {showSettings && <div className="modal-backdrop" onClick={() => setShowSettings(false)}><div className="settings-modal" onClick={e => e.stopPropagation()}><div className="panel-head"><strong>OKX API 配置</strong><button onClick={() => setShowSettings(false)}>关闭</button></div><p className="warning">请仅使用开启读取和交易权限、且限制 IP 的 API Key。密钥仅保存在当前浏览器 localStorage，前端直连存在泄露风险，建议使用独立小额账户。</p><label>API Key<input value={credentials.apiKey || ''} onChange={e => setCredentials({ ...credentials, apiKey: e.target.value })} /></label><label>Secret Key<input type={showSecret ? 'text' : 'password'} value={credentials.secretKey || ''} onChange={e => setCredentials({ ...credentials, secretKey: e.target.value })} /></label><label>Passphrase<input type={showSecret ? 'text' : 'password'} value={credentials.passphrase || ''} onChange={e => setCredentials({ ...credentials, passphrase: e.target.value })} /></label><label className="check-label"><input type="checkbox" checked={showSecret} onChange={e => setShowSecret(e.target.checked)} />显示密钥</label><div className="modal-actions"><button onClick={() => { localStorage.removeItem('okxmini-credentials'); setCredentials({}); setPositions([]); setBalance(null); setAccountMsg('未连接交易账户'); setShowSettings(false) }}>清除本机密钥</button><button className="submit-order" onClick={saveCredentials}>保存并连接</button></div></div></div>}
+    {showSettings && <div className="modal-backdrop" onClick={() => setShowSettings(false)}><div className="settings-modal" onClick={e => e.stopPropagation()}><div className="panel-head"><strong>OKX API 配置</strong><button onClick={() => setShowSettings(false)}>关闭</button></div><p className="warning">请仅使用开启读取和交易权限、且限制 IP 的 API Key。密钥仅保存在当前浏览器 localStorage，前端直连存在泄露风险，建议使用独立小额账户。</p><label>API Key<input value={credentials.apiKey || ''} onChange={e => setCredentials({ ...credentials, apiKey: e.target.value })} /></label><label>Secret Key<input type={showSecret ? 'text' : 'password'} value={credentials.secretKey || ''} onChange={e => setCredentials({ ...credentials, secretKey: e.target.value })} /></label><label>Passphrase<input type={showSecret ? 'text' : 'password'} value={credentials.passphrase || ''} onChange={e => setCredentials({ ...credentials, passphrase: e.target.value })} /></label><label className="check-label"><input type="checkbox" checked={showSecret} onChange={e => setShowSecret(e.target.checked)} />显示密钥</label><div className="modal-actions"><button onClick={() => { localStorage.removeItem('okxmini-credentials'); setCredentials({}); setPositions([]); setAlgoOrders([]); setBalance(null); setAccountMsg('未连接交易账户'); setShowSettings(false) }}>清除本机密钥</button><button className="submit-order" onClick={saveCredentials}>保存并连接</button></div></div></div>}
   </main>
 }
