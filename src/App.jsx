@@ -169,6 +169,9 @@ export default function App() {
   const [maxRows, setMaxRows] = useState(15)
   const [alertEnabled, setAlertEnabled] = useState(false)
   const [threshold, setThreshold] = useState(25)
+  const [soundReady, setSoundReady] = useState(false)
+  const [soundError, setSoundError] = useState('')
+  const alertAudioRef = useRef(null)
   const [wsStatus, setWsStatus] = useState('初始化中')
   const [updatedAt, setUpdatedAt] = useState('')
   const [credentials, setCredentials] = useState(() => {
@@ -308,6 +311,68 @@ export default function App() {
   }, [coinMap, windowSec, sort])
 
   const topUp = rankings.up[0], topDown = rankings.down[0]
+
+  // 与 Tampermonkey AudioManager 一样使用独立 Audio 实例播放提示音。
+  // 浏览器需要先经过用户手势授权，因此开启提醒时先静音预热。
+  const unlockAlertSound = useCallback(async () => {
+    try {
+      if (!alertAudioRef.current) {
+        const audio = new Audio('https://cdn.pixabay.com/audio/2022/03/09/audio_4f7f74d60f.mp3')
+        audio.preload = 'auto'
+        audio.volume = 0.85
+        alertAudioRef.current = audio
+      }
+      const audio = alertAudioRef.current
+      audio.muted = true
+      await audio.play()
+      audio.pause()
+      audio.currentTime = 0
+      audio.muted = false
+      setSoundReady(true)
+      setSoundError('')
+      return true
+    } catch (error) {
+      setSoundReady(false)
+      setSoundError('声音未获浏览器授权，请再次点击开启提醒或检查浏览器声音权限')
+      console.warn('提醒声音初始化失败:', error)
+      return false
+    }
+  }, [])
+
+  const playAlertSound = useCallback(async () => {
+    try {
+      let audio = alertAudioRef.current
+      if (!audio) {
+        audio = new Audio('https://cdn.pixabay.com/audio/2022/03/09/audio_4f7f74d60f.mp3')
+        audio.preload = 'auto'
+        audio.volume = 0.85
+        alertAudioRef.current = audio
+      }
+      audio.pause()
+      audio.currentTime = 0
+      audio.muted = false
+      await audio.play()
+      setSoundError('')
+    } catch (error) {
+      setSoundError('播放失败：请检查浏览器是否禁止自动播放，或网络是否能访问提示音')
+      console.warn('提醒声音播放失败:', error)
+    }
+  }, [])
+
+  const toggleAlert = async () => {
+    if (alertEnabled) {
+      setAlertEnabled(false)
+      cooldownRef.current.clear()
+      return
+    }
+    // 必须在点击事件中预先解锁音频，否则 WebSocket 更新触发的 effect
+    // 不属于用户手势，Chrome/Safari 可能会拦截播放。
+    const ready = await unlockAlertSound()
+    if (!ready) return
+    cooldownRef.current.clear()
+    setAlertEnabled(true)
+  }
+
   useEffect(() => {
     if (!alertEnabled) return
     for (const [label, item] of [['上涨最多', topUp], ['下跌最多', topDown]]) {
@@ -319,17 +384,9 @@ export default function App() {
       if (now - last < 5000) continue
       cooldownRef.current.set(key, now)
       setTradeMsg(`⚡ ${label}: ${item.instId} ${fmtRate(metric)}`)
-      try {
-        const Ctx = window.AudioContext || window.webkitAudioContext
-        if (Ctx) {
-          const ctx = soundRef.current || new Ctx(); soundRef.current = ctx
-          const oscillator = ctx.createOscillator(), gain = ctx.createGain()
-          oscillator.frequency.value = 880; gain.gain.value = .08
-          oscillator.connect(gain); gain.connect(ctx.destination); oscillator.start(); oscillator.stop(ctx.currentTime + .16)
-        }
-      } catch {}
+      playAlertSound()
     }
-  }, [alertEnabled, topUp, topDown, sort, threshold, windowSec])
+  }, [alertEnabled, topUp, topDown, sort, threshold, windowSec, playAlertSound])
 
   const refreshAccount = useCallback(async () => {
     if (!credentials.apiKey) return
@@ -528,8 +585,10 @@ export default function App() {
           <label>周期<select value={windowSec} onChange={e => setWindowSec(Number(e.target.value))}>{WINDOWS.map(x => <option key={x} value={x}>{x} 秒</option>)}</select></label>
           <label>排序<select value={sort} onChange={e => setSort(e.target.value)}><option value="lever">杠杆波动率</option><option value="price">价格涨跌幅</option></select></label>
           <label>数量<select value={maxRows} onChange={e => setMaxRows(Number(e.target.value))}>{[5,10,15,20,30].map(x => <option key={x}>{x}</option>)}</select></label>
-          <button className={alertEnabled ? 'alert-on' : ''} onClick={() => { setAlertEnabled(x => !x); cooldownRef.current.clear() }}>提醒: {alertEnabled ? '开' : '关'}</button>
+          <button className={alertEnabled ? 'alert-on' : ''} onClick={toggleAlert}>声音提醒: {alertEnabled ? '开' : '关'}</button>
+          <button type="button" onClick={playAlertSound} title="测试提醒声音">测试声音</button>
           <select value={threshold} onChange={e => { setThreshold(Number(e.target.value)); cooldownRef.current.clear() }}>{THRESHOLDS.map(x => <option key={x} value={x}>≥{x}%</option>)}</select>
+          {soundError && <span className="muted" title={soundError}>声音异常</span>}
         </div>
         <div className="stats"><div><small>监控合约</small><b>{instruments.length}</b></div><div><small>有效数据</small><b>{rankings.ready}</b></div><div><small>上涨数量</small><b className="up">{rankings.up.length}</b></div><div><small>下跌数量</small><b className="down">{rankings.down.length}</b></div></div>
         <div className="extreme-cards">
