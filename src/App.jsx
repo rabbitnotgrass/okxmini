@@ -318,14 +318,17 @@ export default function App() {
   const refreshAccount = useCallback(async () => {
     if (!credentials.apiKey) return
     try {
-      const [p, b, conditional, oco] = await Promise.all([
+      const [p, b] = await Promise.all([
         privateRequest(credentials, 'GET', '/api/v5/account/positions?instType=SWAP'),
         privateRequest(credentials, 'GET', '/api/v5/account/balance?ccy=USDT'),
+      ])
+      setPositions(p.filter(x => Number(x.pos) !== 0))
+      const algoResults = await Promise.allSettled([
         privateRequest(credentials, 'GET', '/api/v5/trade/orders-algo-pending?ordType=conditional&instType=SWAP'),
         privateRequest(credentials, 'GET', '/api/v5/trade/orders-algo-pending?ordType=oco&instType=SWAP'),
       ])
-      setPositions(p.filter(x => Number(x.pos) !== 0))
-      setAlgoOrders([...(conditional || []), ...(oco || [])])
+      const nextAlgoOrders = algoResults.filter(x => x.status === 'fulfilled').flatMap(x => x.value || [])
+      setAlgoOrders(nextAlgoOrders)
       setBalance(b?.[0]?.details?.find(x => x.ccy === 'USDT')?.availBal ?? '-')
       setAccountMsg('账户已连接')
     } catch (e) { setAccountMsg('账户错误: ' + e.message) }
