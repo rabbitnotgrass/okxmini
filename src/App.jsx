@@ -131,6 +131,7 @@ export default function App() {
   const [tradeSide, setTradeSide] = useState('buy')
   const [orderType, setOrderType] = useState('market')
   const [orderSize, setOrderSize] = useState('0.01')
+  const [limitPrice, setLimitPrice] = useState('')
   const [leverage, setLeverage] = useState('10')
   const [busy, setBusy] = useState(false)
   const [tradeMsg, setTradeMsg] = useState('')
@@ -178,6 +179,10 @@ export default function App() {
   }, [])
 
   useEffect(() => { loadPublic() }, [loadPublic])
+  useEffect(() => {
+    const timer = setInterval(() => setUpdatedAt(new Date().toLocaleTimeString()), 500)
+    return () => clearInterval(timer)
+  }, [])
 
   useEffect(() => {
     if (!instruments.length) return
@@ -292,7 +297,10 @@ export default function App() {
     setBusy(true); setTradeMsg('')
     try {
       await privateRequest(credentials, 'POST', '/api/v5/account/set-leverage', { instId, lever: leverage, mgnMode: 'cross' })
-      const data = await privateRequest(credentials, 'POST', '/api/v5/trade/order', { instId, tdMode: 'cross', side: tradeSide, ordType: orderType, sz: orderSize })
+      if (orderType === 'limit' && !(Number(limitPrice) > 0)) throw new Error('限价单请输入有效委托价格')
+      const order = { instId, tdMode: 'cross', side: tradeSide, ordType: orderType, sz: orderSize }
+      if (orderType === 'limit') order.px = limitPrice
+      const data = await privateRequest(credentials, 'POST', '/api/v5/trade/order', order)
       setTradeMsg('下单成功，订单号: ' + data?.[0]?.ordId)
       refreshAccount()
     } catch (e) { setTradeMsg('下单失败: ' + e.message) }
@@ -323,10 +331,11 @@ export default function App() {
             <div className="side-switch"><button className={tradeSide === 'buy' ? 'selected-buy' : ''} onClick={() => setTradeSide('buy')}>买入 / 做多</button><button className={tradeSide === 'sell' ? 'selected-sell' : ''} onClick={() => setTradeSide('sell')}>卖出 / 做空</button></div>
             <label>类型<select value={orderType} onChange={e => setOrderType(e.target.value)}><option value="market">市价</option><option value="limit">限价</option></select></label>
             <label>数量<input value={orderSize} onChange={e => setOrderSize(e.target.value)} /></label>
+            {orderType === 'limit' && <label>委托价格<input value={limitPrice} onChange={e => setLimitPrice(e.target.value)} placeholder="价格" /></label>}
             <label>杠杆<select value={leverage} onChange={e => setLeverage(e.target.value)}>{[1,2,3,5,10,20,25,50,75,100].map(x => <option key={x}>{x}</option>)}</select></label>
             <button className="submit-order" disabled={busy} onClick={placeOrder}>{busy ? '处理中...' : '提交订单'}</button>
           </div>
-          <div className="muted small">下单将使用全仓模式；限价单需在 OKX App/网页端补充价格或后续版本增加价格输入。</div>
+          <div className="muted small">下单使用全仓模式；数量单位为合约张数，请先确认合约面值和最小下单量。</div>
           {tradeMsg && <div className="trade-message">{tradeMsg}</div>}
         </section>
         <section className="panel positions-panel">
