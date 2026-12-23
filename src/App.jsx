@@ -338,7 +338,7 @@ export default function App() {
       }
 
       // 按脚本逻辑获取逐仓最高杠杆，并计算止盈止损距离。
-      const lever = await getMaxLeverage(instrument)
+      const lever = instrument.lever;
       const close20 = Number(last) * 0.2 / lever
       const close30 = Number(last) * 0.3 / lever
 
