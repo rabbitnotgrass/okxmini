@@ -16,7 +16,7 @@ const fmtPrice = (v) => {
   if (n >= 0.001) return n.toFixed(6)
   return n.toPrecision(5)
 }
-const fmtRate = (v) => Number.isFinite(Number(v)) ? \`\${Number(v) > 0 ? '+' : ''}\${Number(v).toFixed(2)}%\` : '-'
+const fmtRate = (v) => Number.isFinite(Number(v)) ? `${Number(v) > 0 ? '+' : ''}${Number(v).toFixed(2)}%` : '-'
 const coinName = (id) => id?.replace('-USDT-SWAP', '') || '-'
 const b64 = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes)))
 
