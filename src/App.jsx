@@ -255,7 +255,7 @@ export default function App() {
       const now = Date.now(), last = cooldownRef.current.get(key) || 0
       if (now - last < 5000) continue
       cooldownRef.current.set(key, now)
-      setTradeMsg(\`⚡ \${label}: \${item.instId} \${fmtRate(metric)}\`)
+      setTradeMsg(`⚡ ${label}: ${item.instId} ${fmtRate(metric)}`)
       try {
         const Ctx = window.AudioContext || window.webkitAudioContext
         if (Ctx) {
@@ -307,7 +307,7 @@ export default function App() {
     finally { setBusy(false) }
   }
   const closePosition = async (position) => {
-    if (!window.confirm(\`确定市价平仓 \${position.instId}？\`)) return
+    if (!window.confirm(`确定市价平仓 ${position.instId}？`)) return
     setBusy(true)
     try {
       await privateRequest(credentials, 'POST', '/api/v5/trade/close-position', { instId: position.instId, mgnMode: position.mgnMode || 'cross', posSide: position.posSide || 'net' })
@@ -360,12 +360,12 @@ export default function App() {
         </div>
         <div className="stats"><div><small>监控合约</small><b>{instruments.length}</b></div><div><small>有效数据</small><b>{rankings.ready}</b></div><div><small>上涨数量</small><b className="up">{rankings.up.length}</b></div><div><small>下跌数量</small><b className="down">{rankings.down.length}</b></div></div>
         <div className="extreme-cards">
-          <button className="extreme-card" onClick={() => topUp && setInstId(topUp.instId)}><span><small>🚀 上涨最多</small><b>{topUp ? coinName(topUp.instId) : '-'}</b></span><span className="up"><b>{topUp ? fmtRate(metric(topUp)) : '-'}</b><small>{topUp ? \`价格 \${fmtRate(topUp.rate)} · \${topUp.lever || '-'}x\` : '-'}</small></span></button>
-          <button className="extreme-card" onClick={() => topDown && setInstId(topDown.instId)}><span><small>📉 下跌最多</small><b>{topDown ? coinName(topDown.instId) : '-'}</b></span><span className="down"><b>{topDown ? fmtRate(metric(topDown)) : '-'}</b><small>{topDown ? \`价格 \${fmtRate(topDown.rate)} · \${topDown.lever || '-'}x\` : '-'}</small></span></button>
+          <button className="extreme-card" onClick={() => topUp && setInstId(topUp.instId)}><span><small>🚀 上涨最多</small><b>{topUp ? coinName(topUp.instId) : '-'}</b></span><span className="up"><b>{topUp ? fmtRate(metric(topUp)) : '-'}</b><small>{topUp ? `价格 ${fmtRate(topUp.rate)} · ${topUp.lever || '-'}x` : '-'}</small></span></button>
+          <button className="extreme-card" onClick={() => topDown && setInstId(topDown.instId)}><span><small>📉 下跌最多</small><b>{topDown ? coinName(topDown.instId) : '-'}</b></span><span className="down"><b>{topDown ? fmtRate(metric(topDown)) : '-'}</b><small>{topDown ? `价格 ${fmtRate(topDown.rate)} · ${topDown.lever || '-'}x` : '-'}</small></span></button>
         </div>
         <div className="tabs"><button className={tab === 'up' ? 'active' : ''} onClick={() => setTab('up')}>🚀 上涨排行榜 ({rankings.up.length})</button><button className={tab === 'down' ? 'active' : ''} onClick={() => setTab('down')}>📉 下跌排行榜 ({rankings.down.length})</button></div>
         <div className="rank-table-wrap"><table className="rank-table"><thead><tr><th>合约</th><th onClick={() => setSort('price')} className={sort === 'price' ? 'active-sort' : ''}>涨跌幅 {sort === 'price' ? '↓' : ''}</th><th>最大杠杆</th><th onClick={() => setSort('lever')} className={sort === 'lever' ? 'active-sort' : ''}>杠杆波动 {sort === 'lever' ? '↓' : ''}</th><th>最高价</th><th>最低价</th></tr></thead><tbody>
-          {list.slice(0, maxRows).map((item, i) => <tr key={item.instId} className={instId === item.instId ? 'selected-row' : ''} onClick={() => setInstId(item.instId)} title={\`高点时间 \${new Date(item.highTs).toLocaleTimeString()} / 低点时间 \${new Date(item.lowTs).toLocaleTimeString()}\`}><td className="coin-cell">{i + 1}. {coinName(item.instId)}</td><td className={item.rate >= 0 ? 'up' : 'down'}>{fmtRate(item.rate)}</td><td>{item.lever ? item.lever + 'x' : '-'}</td><td className={item.leverRate >= 0 ? 'up' : 'down'}>{fmtRate(item.leverRate)}</td><td>{fmtPrice(item.high)}</td><td>{fmtPrice(item.low)}</td></tr>)}
+          {list.slice(0, maxRows).map((item, i) => <tr key={item.instId} className={instId === item.instId ? 'selected-row' : ''} onClick={() => setInstId(item.instId)} title={`高点时间 ${new Date(item.highTs).toLocaleTimeString()} / 低点时间 ${new Date(item.lowTs).toLocaleTimeString()}`}><td className="coin-cell">{i + 1}. {coinName(item.instId)}</td><td className={item.rate >= 0 ? 'up' : 'down'}>{fmtRate(item.rate)}</td><td>{item.lever ? item.lever + 'x' : '-'}</td><td className={item.leverRate >= 0 ? 'up' : 'down'}>{fmtRate(item.leverRate)}</td><td>{fmtPrice(item.high)}</td><td>{fmtPrice(item.low)}</td></tr>)}
           {!list.length && <tr><td colSpan="6" className="empty">等待秒级行情数据积累...</td></tr>}
         </tbody></table></div>
         <footer>更新: {updatedAt || '等待数据'} <span>OKX Public WebSocket</span></footer>
