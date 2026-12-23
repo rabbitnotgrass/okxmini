@@ -27,13 +27,14 @@ const decimalsOf = (value) => {
 
 // 与 Tampermonkey 脚本 valueToSz 保持一致：按 lotSz 向下取整。
 function valueToSz(instrument, valueUsdt, leverage, price) {
-  const contractSize = Number(instrument.ctVal) * Number(instrument.ctMult || 1)
+  console.log(instrument, valueUsdt, leverage, price)
+  const contractSize = Number(instrument.ctVal) * Number(instrument.ctMult)
   const lotSz = Number(instrument.lotSz)
   const minSz = Number(instrument.minSz)
   if (!(contractSize > 0) || !(lotSz > 0) || !(price > 0)) {
     throw new Error('合约面值、下单步长或行情价格无效')
   }
-  const rawSize = (Number(valueUsdt) * Number(leverage)) / (contractSize * Number(price))
+  const rawSize = (Number(valueUsdt) * Number(leverage)) * Number(instrument.lever) / (contractSize * Number(price))
   const size = Math.floor(rawSize / lotSz + 1e-9) * lotSz
   if (size + 1e-12 < minSz) {
     throw new Error(`按当前 USDT 和倍数计算的数量小于最小下单量 ${instrument.minSz}`)
@@ -441,7 +442,7 @@ export default function App() {
 
       // 止盈止损距离仍按脚本使用合约逐仓最高杠杆计算；
       // 此处的最高杠杆与上方用于仓位换算的“倍数”是两个独立概念。
-      const maxLever = await getMaxLeverage(instrument)
+      const maxLever = instrument.lever;
       const close20 = Number(last) * 0.2 / maxLever
       const close30 = Number(last) * 0.3 / maxLever
 
