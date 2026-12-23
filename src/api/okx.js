@@ -125,6 +125,57 @@ export function setLeverage(credentials, params) {
   })
 }
 
+// 获取当前合约买一、卖一及最新成交价（公开接口，无需签名）
+export async function getMarketTicker(instId) {
+  const rows = await request(
+    `/api/v5/market/ticker?instId=${encodeURIComponent(instId)}`
+  )
+  const ticker = rows?.[0]
+
+  if (!ticker || !(Number(ticker.askPx) > 0) || !(Number(ticker.bidPx) > 0) || !(Number(ticker.last) > 0)) {
+    throw new Error('获取买一/卖一价格失败')
+  }
+
+  return {
+    askPx: ticker.askPx,
+    bidPx: ticker.bidPx,
+    last: ticker.last,
+  }
+}
+
+// 获取合约逐仓最高杠杆
+export async function getMaxLeverage(instrument) {
+  const params = new URLSearchParams({
+    instType: 'SWAP',
+    tdMode: 'isolated',
+    instId: instrument.instId,
+    instFamily: instrument.instFamily || instrument.instId.replace(/-SWAP$/, ''),
+  })
+
+  const tiers = await request(
+    `/api/v5/public/position-tiers?${params.toString()}`
+  )
+
+  const values = tiers
+    .map(item => Number(item.maxLever))
+    .filter(value => Number.isFinite(value) && value > 0)
+
+  if (!values.length) {
+    throw new Error(`无法获取 ${instrument.instId} 的最高杠杆`)
+  }
+
+  return Math.max(...values)
+}
+
+// 撤销限价委托
+export function cancelOrder(credentials, params) {
+  return request('/api/v5/trade/cancel-order', {
+    method: 'POST',
+    credentials,
+    body: params,
+  })
+}
+
 export function placeOrder(credentials, order) {
   return request('/api/v5/trade/order', {
     method: 'POST',
