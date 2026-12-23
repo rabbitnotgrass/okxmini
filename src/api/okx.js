@@ -66,38 +66,40 @@ export async function getSwapInstruments() {
     item => item.instId.endsWith('-USDT-SWAP') && item.state === 'live',
   )
 
-  // 与 Tampermonkey 脚本保持一致：逐个合约查询 isolated 模式的杠杆档位。
-  // 控制请求启动频率，避免公开接口触发频率限制。
+  // 按 Tampermonkey 脚本的 positionTiers 接口查询 isolated 模式最高杠杆。
+  // 串行控制请求间隔，避免批量请求触发公开接口频率限制。
+  let tierRequestQueue = Promise.resolve()
   let lastTierRequestAt = 0
-  const getMaxLeverage = async (instrument) => {
-    const now = Date.now()
-    const wait = Math.max(0, 200 - (now - lastTierRequestAt))
-    if (wait) await new Promise(resolve => setTimeout(resolve, wait))
-    lastTierRequestAt = Date.now()
+  const getMaxLeverage = (instrument) => {
+    const task = tierRequestQueue.then(async () => {
+      const wait = Math.max(0, 200 - (Date.now() - lastTierRequestAt))
+      if (wait) await new Promise(resolve => setTimeout(resolve, wait))
+      lastTierRequestAt = Date.now()
 
-    const instFamily = instrument.instFamily || instrument.instId.replace(/-SWAP$/, '')
-    const query = new URLSearchParams({
-      instFamily,
-      instId: instrument.instId,
-      instType: 'SWAP',
-      tdMode: 'isolated',
+      const instFamily = instrument.instFamily || instrument.instId.replace(/-SWAP$/, '')
+      const query = new URLSearchParams({
+        instFamily,
+        instId: instrument.instId,
+        instType: 'SWAP',
+        tdMode: 'isolated',
+      })
+      const tiers = await request(`/api/v5/public/position-tiers?${query.toString()}`)
+      const maxLeverages = tiers
+        .map(tier => Number(tier.maxLever))
+        .filter(value => Number.isFinite(value) && value > 0)
+
+      if (!maxLeverages.length) {
+        throw new Error(`未获取到 ${instrument.instId} 的最高杠杆档位`)
+      }
+      return Math.max(...maxLeverages)
     })
-    const tiers = await request(`/api/v5/public/position-tiers?${query.toString()}`)
-    const maxLeverages = tiers
-      .map(tier => Number(tier.maxLever))
-      .filter(value => Number.isFinite(value) && value > 0)
-
-    if (!maxLeverages.length) {
-      throw new Error(`未获取到 ${instrument.instId} 的最高杠杆档位`)
-    }
-    return Math.max(...maxLeverages)
+    tierRequestQueue = task.catch(() => {})
+    return task
   }
 
-  const enriched = await Promise.all(activeInstruments.map(async instrument => {
-    const [lever, price] = await Promise.all([
-      getMaxLeverage(instrument),
-      Promise.resolve(lastMap.get(instrument.instId) || 0),
-    ])
+  return Promise.all(activeInstruments.map(async instrument => {
+    const lever = await getMaxLeverage(instrument)
+    const price = lastMap.get(instrument.instId) || 0
     const minSzVal = (
       Number(instrument.minSz) *
       Number(instrument.ctVal) *
@@ -121,8 +123,6 @@ export async function getSwapInstruments() {
       close100: price / lever,
     }
   }))
-
-  return enriched
 }
 
 // 私有 REST 接口
