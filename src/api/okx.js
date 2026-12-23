@@ -56,8 +56,73 @@ async function request(path, { method = 'GET', credentials, body } = {}) {
 
 // 公共 REST 接口
 export async function getSwapInstruments() {
-  const data = await request('/api/v5/public/instruments?instType=SWAP')
-  return data.filter(item => item.instId.endsWith('-USDT-SWAP') && item.state === 'live')
+  const [instruments, tickers] = await Promise.all([
+    request('/api/v5/public/instruments?instType=SWAP'),
+    request('/api/v5/market/tickers?instType=SWAP'),
+  ])
+
+  const lastMap = new Map(tickers.map(ticker => [ticker.instId, Number(ticker.last)]))
+  const activeInstruments = instruments.filter(
+    item => item.instId.endsWith('-USDT-SWAP') && item.state === 'live',
+  )
+
+  // 与 Tampermonkey 脚本保持一致：逐个合约查询 isolated 模式的杠杆档位。
+  // 控制请求启动频率，避免公开接口触发频率限制。
+  let lastTierRequestAt = 0
+  const getMaxLeverage = async (instrument) => {
+    const now = Date.now()
+    const wait = Math.max(0, 200 - (now - lastTierRequestAt))
+    if (wait) await new Promise(resolve => setTimeout(resolve, wait))
+    lastTierRequestAt = Date.now()
+
+    const instFamily = instrument.instFamily || instrument.instId.replace(/-SWAP$/, '')
+    const query = new URLSearchParams({
+      instFamily,
+      instId: instrument.instId,
+      instType: 'SWAP',
+      tdMode: 'isolated',
+    })
+    const tiers = await request(`/api/v5/public/position-tiers?${query.toString()}`)
+    const maxLeverages = tiers
+      .map(tier => Number(tier.maxLever))
+      .filter(value => Number.isFinite(value) && value > 0)
+
+    if (!maxLeverages.length) {
+      throw new Error(`未获取到 ${instrument.instId} 的最高杠杆档位`)
+    }
+    return Math.max(...maxLeverages)
+  }
+
+  const enriched = await Promise.all(activeInstruments.map(async instrument => {
+    const [lever, price] = await Promise.all([
+      getMaxLeverage(instrument),
+      Promise.resolve(lastMap.get(instrument.instId) || 0),
+    ])
+    const minSzVal = (
+      Number(instrument.minSz) *
+      Number(instrument.ctVal) *
+      Number(instrument.ctMult || 1) *
+      price
+    ) / lever
+    const tickSize = String(instrument.tickSz)
+    const dotIndex = tickSize.indexOf('.')
+    const dp = dotIndex < 0 ? 0 : tickSize.length - dotIndex - 1
+
+    return {
+      ...instrument,
+      price,
+      dp,
+      minValue: minSzVal,
+      close10: (price * 0.1) / lever,
+      close20: (price * 0.2) / lever,
+      close30: (price * 0.3) / lever,
+      close40: (price * 0.4) / lever,
+      close50: (price * 0.5) / lever,
+      close100: price / lever,
+    }
+  }))
+
+  return enriched
 }
 
 // 私有 REST 接口
