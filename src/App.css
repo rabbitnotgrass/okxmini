@@ -2,3 +2,14 @@
 .chart-position-summary{display:flex;gap:8px;flex-wrap:wrap;padding:7px 12px;border-top:1px solid #263142;background:#0e1620;font-size:11px}.chart-position-summary span{padding:3px 7px;border:1px solid #344255;border-radius:4px;background:#172130}
 
 .chart-position-summary .algo-summary{border-style:dashed;color:#d5b7ff;border-color:#7656a8;background:#211a30}
+
+/* Script-style global position sizing controls */
+.position-controls{align-items:end}
+.position-controls>label{gap:5px}
+.stepper-field{display:flex;align-items:center;gap:3px}
+.stepper-field button{width:25px;height:30px;padding:0;font-size:16px;line-height:1}
+.stepper-field input{width:76px;height:30px;text-align:center}
+.position-controls>label>input{width:112px}
+.position-switch{height:30px;white-space:nowrap;background:#303b4a;border-color:#596779;color:#e6edf5;font-weight:700}
+.position-switch.enabled{background:#0d4939;border-color:#16a777;color:#a7f3d0}
+@media(max-width:600px){.position-controls>label{flex:1 1 42%}.position-controls>label>input{width:100%}.position-switch{flex:1}}
