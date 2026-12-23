@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
+import { getSwapInstruments, getPositions, getBalance, getPendingAlgoOrders, setLeverage, placeOrder as submitOkxOrder, closePosition as closeOkxPosition } from './api/okx'
 
-const REST = 'https://www.okx.com'
 const PUBLIC_WS = 'wss://ws.okx.com:8443/ws/v5/business'
 const PRIVATE_WS = 'wss://ws.okx.com:8443/ws/v5/private'
 const WINDOWS = [20, 40, 60, 90, 120, 180, 300]
@@ -18,26 +18,7 @@ const fmtPrice = (v) => {
 }
 const fmtRate = (v) => Number.isFinite(Number(v)) ? `${Number(v) > 0 ? '+' : ''}${Number(v).toFixed(2)}%` : '-'
 const coinName = (id) => id?.replace('-USDT-SWAP', '') || '-'
-const b64 = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes)))
 
-async function sign(secret, message) {
-  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
-  return b64(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(message)))
-}
-async function privateRequest(credentials, method, path, body) {
-  if (!credentials.apiKey || !credentials.secretKey || !credentials.passphrase) throw new Error('请先配置 OKX API Key')
-  const timestamp = new Date().toISOString()
-  const payload = body ? JSON.stringify(body) : ''
-  const signature = await sign(credentials.secretKey, timestamp + method.toUpperCase() + path + payload)
-  const response = await fetch(REST + path, {
-    method,
-    headers: { 'Content-Type': 'application/json', 'OK-ACCESS-KEY': credentials.apiKey, 'OK-ACCESS-SIGN': signature, 'OK-ACCESS-TIMESTAMP': timestamp, 'OK-ACCESS-PASSPHRASE': credentials.passphrase },
-    body: body ? payload : undefined,
-  })
-  const result = await response.json()
-  if (!response.ok || result.code !== '0') throw new Error(result.msg || result.data?.[0]?.sMsg || 'OKX 请求失败')
-  return result.data
-}
 
 function ExtremeChart({ candles, instId, positions = [], algoOrders = [], onRefresh }) {
   const canvasRef = useRef(null)
@@ -209,10 +190,7 @@ export default function App() {
 
   const loadPublic = useCallback(async () => {
     try {
-      const response = await fetch(REST + '/api/v5/public/instruments?instType=SWAP')
-      const json = await response.json()
-      if (json.code !== '0') throw new Error(json.msg)
-      const list = json.data.filter(x => x.instId.endsWith('-USDT-SWAP') && x.state === 'live')
+      const list = await getSwapInstruments()
       setInstruments(list)
       const next = { ...coinMapRef.current }
         list.forEach(x => { next[x.instId] = next[x.instId] || { instId: x.instId, lever: Number(x.lever) || null, candles: [] }; next[x.instId].lever = Number(x.lever) || null })
@@ -318,16 +296,12 @@ export default function App() {
   const refreshAccount = useCallback(async () => {
     if (!credentials.apiKey) return
     try {
-      const [p, b] = await Promise.all([
-        privateRequest(credentials, 'GET', '/api/v5/account/positions?instType=SWAP'),
-        privateRequest(credentials, 'GET', '/api/v5/account/balance?ccy=USDT'),
+      const [p, b, nextAlgoOrders] = await Promise.all([
+        getPositions(credentials),
+        getBalance(credentials),
+        getPendingAlgoOrders(credentials),
       ])
       setPositions(p.filter(x => Number(x.pos) !== 0))
-      const algoResults = await Promise.allSettled([
-        privateRequest(credentials, 'GET', '/api/v5/trade/orders-algo-pending?ordType=conditional&instType=SWAP'),
-        privateRequest(credentials, 'GET', '/api/v5/trade/orders-algo-pending?ordType=oco&instType=SWAP'),
-      ])
-      const nextAlgoOrders = algoResults.filter(x => x.status === 'fulfilled').flatMap(x => x.value || [])
       setAlgoOrders(nextAlgoOrders)
       setBalance(b?.[0]?.details?.find(x => x.ccy === 'USDT')?.availBal ?? '-')
       setAccountMsg('账户已连接')
@@ -349,11 +323,11 @@ export default function App() {
   const placeOrder = async () => {
     setBusy(true); setTradeMsg('')
     try {
-      await privateRequest(credentials, 'POST', '/api/v5/account/set-leverage', { instId, lever: leverage, mgnMode: 'cross' })
+      await setLeverage(credentials, { instId, lever: leverage, mgnMode: 'cross' })
       if (orderType === 'limit' && !(Number(limitPrice) > 0)) throw new Error('限价单请输入有效委托价格')
       const order = { instId, tdMode: 'cross', side: tradeSide, ordType: orderType, sz: orderSize }
       if (orderType === 'limit') order.px = limitPrice
-      const data = await privateRequest(credentials, 'POST', '/api/v5/trade/order', order)
+      const data = await submitOkxOrder(credentials, order)
       setTradeMsg('下单成功，订单号: ' + data?.[0]?.ordId)
       refreshAccount()
     } catch (e) { setTradeMsg('下单失败: ' + e.message) }
@@ -363,7 +337,7 @@ export default function App() {
     if (!window.confirm(`确定市价平仓 ${position.instId}？`)) return
     setBusy(true)
     try {
-      await privateRequest(credentials, 'POST', '/api/v5/trade/close-position', { instId: position.instId, mgnMode: position.mgnMode || 'cross', posSide: position.posSide || 'net' })
+      await closeOkxPosition(credentials, { instId: position.instId, mgnMode: position.mgnMode || 'cross', posSide: position.posSide || 'net' })
       setTradeMsg('平仓请求已提交'); refreshAccount()
     } catch (e) { setTradeMsg('平仓失败: ' + e.message) }
     finally { setBusy(false) }
