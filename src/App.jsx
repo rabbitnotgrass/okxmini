@@ -138,28 +138,26 @@ export default function App() {
   const [balance, setBalance] = useState(null)
   const [showSecret, setShowSecret] = useState(false)
   const wsRef = useRef(null)
+  const coinMapRef = useRef({})
   const cooldownRef = useRef(new Map())
   const soundRef = useRef(null)
 
   const updateCandles = useCallback((id, rows) => {
-    setCoinMap(prev => {
-      const next = { ...prev }
-      const coin = next[id] || { instId: id, lever: null, candles: [] }
-      const candles = [...coin.candles]
-      for (const row of rows) {
-        const candle = { ts: Number(row[0]), open: Number(row[1]), high: Number(row[2]), low: Number(row[3]), close: Number(row[4]) }
-        if (!Number.isFinite(candle.ts) || candle.low <= 0 || candle.high <= 0) continue
-        const last = candles[candles.length - 1]
-        if (last?.ts === candle.ts) candles[candles.length - 1] = candle
-        else if (!last || candle.ts > last.ts) candles.push(candle)
-        else {
-          const index = candles.findIndex(x => x.ts === candle.ts)
-          if (index >= 0) candles[index] = candle
-        }
+    const prev = coinMapRef.current
+    const coin = prev[id] || { instId: id, lever: null, candles: [] }
+    const candles = [...coin.candles]
+    for (const row of rows) {
+      const candle = { ts: Number(row[0]), open: Number(row[1]), high: Number(row[2]), low: Number(row[3]), close: Number(row[4]) }
+      if (!Number.isFinite(candle.ts) || candle.low <= 0 || candle.high <= 0) continue
+      const last = candles[candles.length - 1]
+      if (last?.ts === candle.ts) candles[candles.length - 1] = candle
+      else if (!last || candle.ts > last.ts) candles.push(candle)
+      else {
+        const index = candles.findIndex(x => x.ts === candle.ts)
+        if (index >= 0) candles[index] = candle
       }
-      next[id] = { ...coin, candles: candles.slice(-MAX_CANDLES) }
-      return next
-    })
+    }
+    coinMapRef.current = { ...prev, [id]: { ...coin, candles: candles.slice(-MAX_CANDLES) } }
   }, [])
 
   const loadPublic = useCallback(async () => {
@@ -169,18 +167,20 @@ export default function App() {
       if (json.code !== '0') throw new Error(json.msg)
       const list = json.data.filter(x => x.instId.endsWith('-USDT-SWAP') && x.state === 'live')
       setInstruments(list)
-      setCoinMap(prev => {
-        const next = { ...prev }
+      const next = { ...coinMapRef.current }
         list.forEach(x => { next[x.instId] = next[x.instId] || { instId: x.instId, lever: Number(x.lever) || null, candles: [] }; next[x.instId].lever = Number(x.lever) || null })
-        return next
-      })
+        coinMapRef.current = next
+        setCoinMap(next)
       setWsStatus('合约加载完成')
     } catch (e) { setWsStatus('合约加载失败: ' + e.message) }
   }, [])
 
   useEffect(() => { loadPublic() }, [loadPublic])
   useEffect(() => {
-    const timer = setInterval(() => setUpdatedAt(new Date().toLocaleTimeString()), 500)
+    const timer = setInterval(() => {
+      setCoinMap({ ...coinMapRef.current })
+      setUpdatedAt(new Date().toLocaleTimeString())
+    }, 500)
     return () => clearInterval(timer)
   }, [])
 
