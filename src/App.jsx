@@ -19,6 +19,28 @@ const fmtPrice = (v) => {
 const fmtRate = (v) => Number.isFinite(Number(v)) ? `${Number(v) > 0 ? '+' : ''}${Number(v).toFixed(2)}%` : '-'
 const coinName = (id) => id?.replace('-USDT-SWAP', '') || '-'
 
+const decimalsOf = (value) => {
+  const text = String(value ?? '')
+  const index = text.indexOf('.')
+  return index < 0 ? 0 : text.length - index - 1
+}
+
+// 与 Tampermonkey 脚本 valueToSz 保持一致：按 lotSz 向下取整。
+function valueToSz(instrument, valueUsdt, leverage, price) {
+  const contractSize = Number(instrument.ctVal) * Number(instrument.ctMult || 1)
+  const lotSz = Number(instrument.lotSz)
+  const minSz = Number(instrument.minSz)
+  if (!(contractSize > 0) || !(lotSz > 0) || !(price > 0)) {
+    throw new Error('合约面值、下单步长或行情价格无效')
+  }
+  const rawSize = (Number(valueUsdt) * Number(leverage)) / (contractSize * Number(price))
+  const size = Math.floor(rawSize / lotSz + 1e-9) * lotSz
+  if (size + 1e-12 < minSz) {
+    throw new Error(`按当前 USDT 和倍数计算的数量小于最小下单量 ${instrument.minSz}`)
+  }
+  return size.toFixed(decimalsOf(instrument.lotSz))
+}
+
 
 function ExtremeChart({ candles, instId, positions = [], algoOrders = [], onRefresh }) {
   const canvasRef = useRef(null)
@@ -157,6 +179,26 @@ export default function App() {
   const [algoOrders, setAlgoOrders] = useState([])
   const [accountMsg, setAccountMsg] = useState('未连接交易账户')
   const [orderSize, setOrderSize] = useState('')
+  const [positionConfig, setPositionConfig] = useState(() => {
+    const defaults = { usdt: 0.1, lever: 1, enabled: false }
+    try {
+      const saved = JSON.parse(localStorage.getItem('okx_pos_panel_global_config_v1') || 'null')
+      return {
+        usdt: Number(saved?.usdt) > 0 ? Number(saved.usdt) : defaults.usdt,
+        lever: Number(saved?.lever) > 0 ? Number(saved.lever) : defaults.lever,
+        enabled: Boolean(saved?.enabled),
+      }
+    } catch {
+      return defaults
+    }
+  })
+  const updatePositionConfig = patch => {
+    setPositionConfig(current => {
+      const next = { ...current, ...patch }
+      localStorage.setItem('okx_pos_panel_global_config_v1', JSON.stringify(next))
+      return next
+    })
+  }
   const [busy, setBusy] = useState(false)
   const [tradeMsg, setTradeMsg] = useState('')
   const [balance, setBalance] = useState(null)
@@ -326,21 +368,25 @@ export default function App() {
       const instrument = instruments.find(item => item.instId === instId)
       if (!instrument) throw new Error('未找到当前合约信息')
 
-      // 未填写数量时使用合约最小下单量。
-      const sz = orderSize.trim() || String(instrument.minSz)
-      if (!(Number(sz) > 0)) throw new Error('下单数量必须大于 0')
-
       // 获取买一、卖一及最新成交价。
       const { askPx, bidPx, last } = await getMarketTicker(instId)
+
+      // 开关开启时，严格按脚本 valueToSz 逻辑用 USDT × 倍数换算张数；
+      // 关闭时使用手动数量，未填写则使用合约最小下单量。
+      const sz = positionConfig.enabled
+        ? valueToSz(instrument, positionConfig.usdt, positionConfig.lever, Number(last))
+        : (orderSize.trim() || String(instrument.minSz))
+      if (!(Number(sz) > 0)) throw new Error('下单数量必须大于 0')
       const px = side === 'buy' ? bidPx : askPx
       if (!(Number(px) > 0) || !(Number(last) > 0)) {
         throw new Error('获取买一/卖一价格失败')
       }
 
-      // 按脚本逻辑获取逐仓最高杠杆，并计算止盈止损距离。
-      const lever = instrument.lever;
-      const close20 = Number(last) * 0.2 / lever
-      const close30 = Number(last) * 0.3 / lever
+      // 止盈止损距离仍按脚本使用合约逐仓最高杠杆计算；
+      // 此处的最高杠杆与上方用于仓位换算的“倍数”是两个独立概念。
+      const maxLever = await getMaxLeverage(instrument)
+      const close20 = Number(last) * 0.2 / maxLever
+      const close30 = Number(last) * 0.3 / maxLever
 
       const dp = Number.isInteger(Number(instrument.dp))
         ? Number(instrument.dp)
@@ -435,12 +481,34 @@ export default function App() {
         <ExtremeChart candles={selectedCandles} instId={instId} positions={positions} algoOrders={algoOrders} onRefresh={() => loadPublic()} />
         <section className="panel trade-panel">
           <div className="panel-head"><strong>交易下单</strong><span className="muted">当前合约: {instId}</span><span className="balance">可用 USDT: {balance ?? '-'}</span></div>
-          <div className="order-controls">
-            <label>数量（张）<input value={orderSize} onChange={e => setOrderSize(e.target.value)} placeholder={instruments.find(item => item.instId === instId)?.minSz || '默认最小下单量'} /></label>
+          <div className="order-controls position-controls">
+            <label>USDT 金额
+              <span className="stepper-field">
+                <button type="button" onClick={() => updatePositionConfig({ usdt: Math.max(0.1, Math.round((Number(positionConfig.usdt) - 0.1) * 10) / 10) })}>−</button>
+                <input type="number" min="0.1" step="0.1" value={positionConfig.usdt} onChange={e => updatePositionConfig({ usdt: Math.max(0.1, Number(e.target.value) || 0.1) })} />
+                <button type="button" onClick={() => updatePositionConfig({ usdt: Math.round((Number(positionConfig.usdt) + 0.1) * 10) / 10 })}>+</button>
+              </span>
+            </label>
+            <label>倍数
+              <span className="stepper-field">
+                <button type="button" onClick={() => updatePositionConfig({ lever: Math.max(1, Number(positionConfig.lever) - 1) })}>−</button>
+                <input type="number" min="1" step="1" value={positionConfig.lever} onChange={e => updatePositionConfig({ lever: Math.max(1, Math.floor(Number(e.target.value) || 1)) })} />
+                <button type="button" onClick={() => updatePositionConfig({ lever: Number(positionConfig.lever) + 1 })}>+</button>
+              </span>
+            </label>
+            <button type="button" className={positionConfig.enabled ? 'position-switch enabled' : 'position-switch'} onClick={() => updatePositionConfig({ enabled: !positionConfig.enabled })}>自动数量: {positionConfig.enabled ? '开' : '关'}</button>
+            <label>手动数量（张）
+              <input value={orderSize} disabled={positionConfig.enabled} onChange={e => setOrderSize(e.target.value)} placeholder={instruments.find(item => item.instId === instId)?.minSz || '默认最小下单量'} />
+            </label>
             <button className="submit-order selected-buy" disabled={busy} onClick={() => placeOrder('buy')}>{busy ? '处理中...' : '买一价买入'}</button>
             <button className="submit-order selected-sell" disabled={busy} onClick={() => placeOrder('sell')}>{busy ? '处理中...' : '卖一价卖出'}</button>
           </div>
-          <div className="muted small">逐仓限价委托：买入按买一价、卖出按卖一价；默认数量为合约 minSz，自动附带止盈止损，2 秒后尝试撤销未成交委托。</div>
+          <div className="muted small">
+            {positionConfig.enabled
+              ? `自动数量已开启：按 ${positionConfig.usdt} USDT × ${positionConfig.lever} 倍计算张数，并按 lotSz 向下取整。`
+              : '自动数量已关闭：使用手动数量，留空则使用合约 minSz。'}
+            {' '}逐仓限价委托，自动附带止盈止损，2 秒后尝试撤销未成交委托。
+          </div>
           {tradeMsg && <div className="trade-message">{tradeMsg}</div>}
         </section>
         <section className="panel positions-panel">
