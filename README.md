@@ -1,16 +1,24 @@
-# React + Vite
+# OKX Mini
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+纯前端 OKX USDT 永续合约行情与交易面板。
 
-Currently, two official plugins are available:
+## 启动
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+\`\`\`bash
+npm install
+npm run dev
+\`\`\`
 
-## React Compiler
+## 功能
+- OKX 全市场 USDT 永续合约 candle1s 行情订阅。
+- 秒级极值涨跌幅 / 杠杆波动率排行榜，支持周期、排序、数量、上涨/下跌切换和阈值提醒。
+- 点击排行榜行切换左侧合约秒级 K 线。
+- OKX API Key 连接、持仓查询、余额查询、市价/限价下单入口、平仓。
+- 所有业务请求由浏览器直接访问 OKX，不需要自建后端。
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## API 安全与限制
+API Key 仅存储在当前浏览器 localStorage。前端应用无法安全保管 Secret Key；请使用独立小额账户、仅开启读取和交易权限、设置 IP 白名单，绝不要开启提币权限。生产环境更推荐通过自建服务端代理签名请求。
 
-## Expanding the Oxlint configuration
+浏览器直连 OKX 私有 REST API 可能受浏览器 CORS 策略、API Key IP 白名单和账户地区限制影响。如果控制台出现 CORS 错误，纯前端模式无法绕过，需要部署一个最小签名代理。
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+当前限价单参数需要价格字段；请使用市价单，或在后续版本中补充限价价格输入后再启用限价单。
